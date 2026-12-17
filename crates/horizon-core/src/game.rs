@@ -1,4 +1,5 @@
 use crate::camera::Camera;
+use crate::collision::CollisionWorld;
 use crate::player::{PlayerController, PlayerInput};
 use crate::renderer::{CameraGpuResources, GpuContext};
 
@@ -13,7 +14,7 @@ impl GameRuntime {
         }
     }
 
-    // Called once for every game update.
+    // Original update method.
     pub fn update(
         &mut self,
         input: PlayerInput,
@@ -22,7 +23,20 @@ impl GameRuntime {
         self.player.update(input, delta_seconds);
     }
 
-    // Update the camera from mouse or touchscreen input.
+    // New update method with voxel collision.
+    pub fn update_with_collision(
+        &mut self,
+        input: PlayerInput,
+        delta_seconds: f32,
+        world: &CollisionWorld,
+    ) {
+        self.player.update_with_collision(
+            input,
+            delta_seconds,
+            world,
+        );
+    }
+
     pub fn look_around(
         &mut self,
         yaw_delta: f32,
@@ -31,12 +45,10 @@ impl GameRuntime {
         self.player.look_around(yaw_delta, pitch_delta);
     }
 
-    // Access the current camera.
     pub fn camera(&self) -> &Camera {
         &self.player.camera
     }
 
-    // Send the latest camera position and rotation to the GPU.
     pub fn sync_camera_to_gpu(
         &self,
         gpu: &GpuContext,
@@ -75,7 +87,6 @@ mod tests {
     #[test]
     fn runtime_updates_camera_rotation() {
         let mut game = GameRuntime::new(1280, 720);
-
         game.look_around(45.0, 15.0);
 
         assert_eq!(game.camera().yaw_degrees, 45.0);

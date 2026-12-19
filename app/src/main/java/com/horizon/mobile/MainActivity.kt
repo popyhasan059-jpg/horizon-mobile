@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.opengl.GLSurfaceView
 import android.opengl.GLES20
+import android.widget.Toast
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -16,8 +17,29 @@ class MainActivity : Activity() {
 
     private lateinit var glView: GLSurfaceView
 
+    companion object {
+        init {
+            System.loadLibrary("horizon_android")
+        }
+
+        @JvmStatic
+        external fun nativeEngineStatus(): String
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val engineMessage = try {
+            nativeEngineStatus()
+        } catch (error: UnsatisfiedLinkError) {
+            "Rust engine library could not be loaded"
+        }
+
+        Toast.makeText(
+            this,
+            engineMessage,
+            Toast.LENGTH_LONG
+        ).show()
 
         glView = GLSurfaceView(this)
         glView.setEGLContextClientVersion(2)
@@ -80,6 +102,7 @@ class HorizonRenderer : GLSurfaceView.Renderer {
     )
 
     private var rotation = 0f
+
     private val projection = FloatArray(16)
     private val view = FloatArray(16)
     private val model = FloatArray(16)
@@ -196,7 +219,6 @@ class HorizonRenderer : GLSurfaceView.Renderer {
         )
 
         for (face in 0 until 6) {
-
             val color = faceColors[face]
 
             GLES20.glUniform4fv(

@@ -25,8 +25,8 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
 
       - uses: dtolnay/rust-toolchain@stable
-  with:
-    targets: aarch64-linux-android
+        with:
+          targets: aarch64-linux-android
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked

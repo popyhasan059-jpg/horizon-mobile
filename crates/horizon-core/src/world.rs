@@ -8,12 +8,17 @@ use crate::{
 };
 
 const SEA_LEVEL: usize = 12;
-const NOISE_SCALE: i32 = 8;
+
+// ==========================================
+// TERRAIN NOISE ENGINE
+// ==========================================
 
 fn hash_height(seed: u64, x: i32, z: i32) -> f32 {
     let mut value = seed;
+
     value ^= (x as i64 as u64)
         .wrapping_mul(0x9E3779B185EBCA87);
+
     value ^= (z as i64 as u64)
         .wrapping_mul(0xC2B2AE3D27D4EB4F);
 
@@ -26,14 +31,17 @@ fn hash_height(seed: u64, x: i32, z: i32) -> f32 {
     (value as u32) as f32 / u32::MAX as f32
 }
 
-fn smooth_noise(seed: u64, x: i32, z: i32) -> f32 {
-    let grid_x = x.div_euclid(NOISE_SCALE);
-    let grid_z = z.div_euclid(NOISE_SCALE);
+fn smooth_noise(
+    seed: u64,
+    x: i32,
+    z: i32,
+    scale: i32,
+) -> f32 {
+    let grid_x = x.div_euclid(scale);
+    let grid_z = z.div_euclid(scale);
 
-    let tx = x.rem_euclid(NOISE_SCALE) as f32
-        / NOISE_SCALE as f32;
-    let tz = z.rem_euclid(NOISE_SCALE) as f32
-        / NOISE_SCALE as f32;
+    let tx = x.rem_euclid(scale) as f32 / scale as f32;
+    let tz = z.rem_euclid(scale) as f32 / scale as f32;
 
     let tx = tx * tx * (3.0 - 2.0 * tx);
     let tz = tz * tz * (3.0 - 2.0 * tz);
@@ -49,10 +57,74 @@ fn smooth_noise(seed: u64, x: i32, z: i32) -> f32 {
     top + (bottom - top) * tz
 }
 
+// ==========================================
+// MULTI-SCALE TERRAIN GENERATION
+// ==========================================
+
 pub fn terrain_height(seed: u64, x: i32, z: i32) -> usize {
-    let noise = smooth_noise(seed, x, z);
-    (8.0 + noise * 16.0) as usize
+    // Large continental formations.
+    let continental = smooth_noise(
+        seed ^ 0x123456,
+        x,
+        z,
+        128,
+    );
+
+    // Medium-sized hills.
+    let hills = smooth_noise(
+        seed ^ 0xABCDEF,
+        x,
+        z,
+        48,
+    );
+
+    // Small terrain details.
+    let detail = smooth_noise(
+        seed ^ 0x987654,
+        x,
+        z,
+        12,
+    );
+
+    // Mountain distribution.
+    let mountain_mask = smooth_noise(
+        seed ^ 0xFEDCBA,
+        x,
+        z,
+        192,
+    );
+
+    // Mountain ridges.
+    let ridge_noise = smooth_noise(
+        seed ^ 0x555555,
+        x,
+        z,
+        36,
+    );
+
+    let ridges = 1.0
+        - (ridge_noise * 2.0 - 1.0).abs();
+
+    let mountains = if mountain_mask > 0.68 {
+        ((mountain_mask - 0.68) / 0.32) * 18.0
+            + ridges * 8.0
+    } else {
+        0.0
+    };
+
+    let height =
+        9.0
+        + continental * 10.0
+        + hills * 9.0
+        + detail * 3.0
+        + mountains;
+
+    (height as usize).min(CHUNK_HEIGHT - 5)
 }
+
+// ==========================================
+// BIOME SURFACE BLOCKS
+// ==========================================
 
 fn surface_block(biome: Biome) -> Block {
     match biome {
@@ -62,6 +134,10 @@ fn surface_block(biome: Biome) -> Block {
         Biome::SnowyTaiga => Block::Snow,
     }
 }
+
+// ==========================================
+// VEGETATION
+// ==========================================
 
 fn place_leaves(
     chunk: &mut Chunk,
@@ -101,8 +177,14 @@ fn place_tree(
         Block::Leaves
     };
 
+    // Tree trunk.
     for offset in 1..=trunk_height {
-        chunk.set(x, ground_y + offset, z, Block::Log);
+        chunk.set(
+            x,
+            ground_y + offset,
+            z,
+            Block::Log,
+        );
     }
 
     // Lower leaf layer.
@@ -145,6 +227,7 @@ fn place_tree(
         }
     }
 
+    // Tree top.
     place_leaves(
         chunk,
         x,
@@ -154,6 +237,10 @@ fn place_tree(
     );
 }
 
+// ==========================================
+// VEGETATION GENERATOR
+// ==========================================
+
 fn place_vegetation(
     seed: u64,
     position: ChunkPosition,
@@ -161,6 +248,7 @@ fn place_vegetation(
 ) {
     let origin_x =
         position.x.saturating_mul(CHUNK_WIDTH as i32);
+
     let origin_z =
         position.z.saturating_mul(CHUNK_WIDTH as i32);
 
@@ -168,6 +256,7 @@ fn place_vegetation(
         for local_z in 0..CHUNK_WIDTH {
             let world_x =
                 origin_x.saturating_add(local_x as i32);
+
             let world_z =
                 origin_z.saturating_add(local_z as i32);
 
@@ -295,6 +384,10 @@ fn place_vegetation(
     }
 }
 
+// ==========================================
+// CHUNK GENERATION
+// ==========================================
+
 pub fn generate_chunk(
     seed: u64,
     position: ChunkPosition,
@@ -303,14 +396,16 @@ pub fn generate_chunk(
 
     let origin_x =
         position.x.saturating_mul(CHUNK_WIDTH as i32);
+
     let origin_z =
         position.z.saturating_mul(CHUNK_WIDTH as i32);
 
-    // Generate terrain first.
+    // Generate terrain.
     for local_x in 0..CHUNK_WIDTH {
         for local_z in 0..CHUNK_WIDTH {
             let world_x =
                 origin_x.saturating_add(local_x as i32);
+
             let world_z =
                 origin_z.saturating_add(local_z as i32);
 
@@ -324,6 +419,7 @@ pub fn generate_chunk(
             let biome = biome_at(seed, world_x, world_z);
             let surface = surface_block(biome);
 
+            // Stone and dirt layers.
             for y in 0..=height {
                 let block = if y == height {
                     surface
@@ -333,10 +429,15 @@ pub fn generate_chunk(
                     Block::Stone
                 };
 
-                chunk.set(local_x, y, local_z, block);
+                chunk.set(
+                    local_x,
+                    y,
+                    local_z,
+                    block,
+                );
             }
 
-            // Fill low areas with water.
+            // Water at low elevations.
             if height < SEA_LEVEL {
                 for y in (height + 1)..=SEA_LEVEL {
                     if y < CHUNK_HEIGHT {
@@ -353,16 +454,27 @@ pub fn generate_chunk(
     }
 
     // Generate vegetation after terrain.
-    place_vegetation(seed, position, &mut chunk);
+    place_vegetation(
+        seed,
+        position,
+        &mut chunk,
+    );
 
     chunk
 }
+
+// ==========================================
+// TESTS
+// ==========================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn chunk_has_block(chunk: &Chunk, target: Block) -> bool {
+    fn chunk_has_block(
+        chunk: &Chunk,
+        target: Block,
+    ) -> bool {
         for x in 0..CHUNK_WIDTH {
             for z in 0..CHUNK_WIDTH {
                 for y in 0..CHUNK_HEIGHT {
@@ -413,21 +525,29 @@ mod tests {
     fn neighboring_chunks_use_world_coordinates() {
         let left =
             generate_chunk(42, ChunkPosition::new(0, 0));
+
         let right =
             generate_chunk(42, ChunkPosition::new(1, 0));
 
         for z in 0..CHUNK_WIDTH {
-            let left_height = terrain_height(42, 15, z as i32);
-            let right_height = terrain_height(42, 16, z as i32);
+            let left_height =
+                terrain_height(42, 15, z as i32);
+
+            let right_height =
+                terrain_height(42, 16, z as i32);
 
             assert_eq!(
                 left.get(15, left_height, z),
-                Some(surface_block(biome_at(42, 15, z as i32)))
+                Some(surface_block(
+                    biome_at(42, 15, z as i32)
+                ))
             );
 
             assert_eq!(
                 right.get(0, right_height, z),
-                Some(surface_block(biome_at(42, 16, z as i32)))
+                Some(surface_block(
+                    biome_at(42, 16, z as i32)
+                ))
             );
         }
     }
@@ -448,14 +568,17 @@ mod tests {
 
                     let local_x =
                         x.rem_euclid(CHUNK_WIDTH as i32) as usize;
+
                     let local_z =
                         z.rem_euclid(CHUNK_WIDTH as i32) as usize;
+
                     let height = terrain_height(seed, x, z);
 
                     assert_eq!(
                         chunk.get(local_x, height, local_z),
                         Some(Block::Sand)
                     );
+
                     return;
                 }
             }
@@ -480,14 +603,17 @@ mod tests {
 
                     let local_x =
                         x.rem_euclid(CHUNK_WIDTH as i32) as usize;
+
                     let local_z =
                         z.rem_euclid(CHUNK_WIDTH as i32) as usize;
+
                     let height = terrain_height(seed, x, z);
 
                     assert_eq!(
                         chunk.get(local_x, height, local_z),
                         Some(Block::Snow)
                     );
+
                     return;
                 }
             }
@@ -500,6 +626,7 @@ mod tests {
     fn vegetation_generation_is_deterministic() {
         let first =
             generate_chunk(12345, ChunkPosition::new(3, 4));
+
         let second =
             generate_chunk(12345, ChunkPosition::new(3, 4));
 
@@ -529,10 +656,17 @@ mod tests {
                     ChunkPosition::new(chunk_x, chunk_z),
                 );
 
-                found_tree |= chunk_has_block(&chunk, Block::Log);
-                found_cactus |= chunk_has_block(&chunk, Block::Cactus);
-                found_grass |= chunk_has_block(&chunk, Block::TallGrass);
-                found_flower |= chunk_has_block(&chunk, Block::Flower);
+                found_tree |=
+                    chunk_has_block(&chunk, Block::Log);
+
+                found_cactus |=
+                    chunk_has_block(&chunk, Block::Cactus);
+
+                found_grass |=
+                    chunk_has_block(&chunk, Block::TallGrass);
+
+                found_flower |=
+                    chunk_has_block(&chunk, Block::Flower);
             }
         }
 
@@ -541,4 +675,4 @@ mod tests {
         assert!(found_grass, "No tall grass generated");
         assert!(found_flower, "No flowers generated");
     }
-    }
+}

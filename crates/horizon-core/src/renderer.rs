@@ -4,8 +4,13 @@ use crate::camera::Camera;
 
 pub const SHADER_SOURCE: &str = include_str!("shader.wgsl");
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
-    wgpu::vertex_attr_array![0 => Float32x3];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x4
+    ];
+
+const VERTEX_STRIDE: wgpu::BufferAddress = 28;
 
 pub struct GpuContext {
     pub device: wgpu::Device,
@@ -47,50 +52,43 @@ impl GpuContext {
         &self,
         camera: &Camera,
     ) -> CameraGpuResources {
-        let layout =
-            self.device.create_bind_group_layout(
-                &wgpu::BindGroupLayoutDescriptor {
-                    label: Some("Horizon Camera Layout"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::VERTEX,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                    ],
-                },
-            );
+        let layout = self.device.create_bind_group_layout(
+            &wgpu::BindGroupLayoutDescriptor {
+                label: Some("Horizon Camera Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            },
+        );
 
         let initial_data = Self::camera_uniform_bytes(camera);
 
-        let buffer =
-            self.device.create_buffer_init(
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some("Horizon Camera Uniform"),
-                    contents: &initial_data,
-                    usage: wgpu::BufferUsages::UNIFORM
-                        | wgpu::BufferUsages::COPY_DST,
-                },
-            );
+        let buffer = self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Horizon Camera Uniform"),
+                contents: &initial_data,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST,
+            },
+        );
 
-        let bind_group =
-            self.device.create_bind_group(
-                &wgpu::BindGroupDescriptor {
-                    label: Some("Horizon Camera Bind Group"),
-                    layout: &layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: buffer.as_entire_binding(),
-                        },
-                    ],
-                },
-            );
+        let bind_group = self.device.create_bind_group(
+            &wgpu::BindGroupDescriptor {
+                label: Some("Horizon Camera Bind Group"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            },
+        );
 
         CameraGpuResources {
             layout,
@@ -161,8 +159,19 @@ impl GpuContext {
     ) -> GpuMesh {
         let mut vertex_bytes = Vec::new();
 
-        for vertex in &mesh.vertices {
+        for (i, vertex) in mesh.vertices.iter().enumerate() {
             for component in vertex {
+                vertex_bytes.extend_from_slice(
+                    &component.to_ne_bytes(),
+                );
+            }
+
+            let color = mesh.colors
+                .get(i)
+                .copied()
+                .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+
+            for component in color {
                 vertex_bytes.extend_from_slice(
                     &component.to_ne_bytes(),
                 );
@@ -177,23 +186,30 @@ impl GpuContext {
             );
         }
 
-        let vertex_buffer =
-            self.device.create_buffer_init(
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some("Horizon Cube Vertices"),
-                    contents: &vertex_bytes,
-                    usage: wgpu::BufferUsages::VERTEX,
-                },
-            );
+        // WGPU needs non-zero buffer sizes.
+        if vertex_bytes.is_empty() {
+            vertex_bytes.resize(VERTEX_STRIDE as usize, 0);
+        }
 
-        let index_buffer =
-            self.device.create_buffer_init(
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some("Horizon Cube Indices"),
-                    contents: &index_bytes,
-                    usage: wgpu::BufferUsages::INDEX,
-                },
-            );
+        if index_bytes.is_empty() {
+            index_bytes.resize(4, 0);
+        }
+
+        let vertex_buffer = self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Horizon Mesh Vertices"),
+                contents: &vertex_bytes,
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
+
+        let index_buffer = self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Horizon Mesh Indices"),
+                contents: &index_bytes,
+                usage: wgpu::BufferUsages::INDEX,
+            },
+        );
 
         GpuMesh {
             vertex_buffer,
@@ -209,18 +225,17 @@ impl GpuContext {
     ) -> wgpu::RenderPipeline {
         let shader = self.create_shader_module();
 
-        let pipeline_layout =
-            self.device.create_pipeline_layout(
-                &wgpu::PipelineLayoutDescriptor {
-                    label: Some("Horizon Pipeline Layout"),
-                    bind_group_layouts: &[camera_layout],
-                    push_constant_ranges: &[],
-                },
-            );
+        let pipeline_layout = self.device.create_pipeline_layout(
+            &wgpu::PipelineLayoutDescriptor {
+                label: Some("Horizon Pipeline Layout"),
+                bind_group_layouts: &[camera_layout],
+                push_constant_ranges: &[],
+            },
+        );
 
         let vertex_buffers = [
             wgpu::VertexBufferLayout {
-                array_stride: 12,
+                array_stride: VERTEX_STRIDE,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &VERTEX_ATTRIBUTES,
             },
@@ -324,7 +339,7 @@ impl GpuContext {
 
         pass.set_index_buffer(
             mesh.index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
+            wgpu::IndexFormat::Uint32,
         );
 
         pass.draw_indexed(
@@ -342,12 +357,11 @@ impl GpuContext {
         mesh: &GpuMesh,
         camera: &CameraGpuResources,
     ) -> wgpu::SubmissionIndex {
-        let mut encoder =
-            self.device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
-                    label: Some("Horizon Frame Encoder"),
-                },
-            );
+        let mut encoder = self.device.create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("Horizon Frame Encoder"),
+            },
+        );
 
         self.encode_render_pass(
             &mut encoder,
@@ -358,22 +372,18 @@ impl GpuContext {
             camera,
         );
 
-        let command_buffer = encoder.finish();
-
-        self.queue.submit([command_buffer])
+        self.queue.submit([encoder.finish()])
     }
 
     pub async fn new() -> Result<Self, String> {
-        let instance =
-            wgpu::Instance::new(
-                &wgpu::InstanceDescriptor::default(),
-            );
+        let instance = wgpu::Instance::new(
+            &wgpu::InstanceDescriptor::default(),
+        );
 
         let adapter = instance
             .request_adapter(
                 &wgpu::RequestAdapterOptions {
-                    power_preference:
-                        wgpu::PowerPreference::LowPower,
+                    power_preference: wgpu::PowerPreference::LowPower,
                     ..Default::default()
                 },
             )
@@ -414,4 +424,4 @@ mod tests {
         .validate(&module)
         .expect("Horizon shader validation failed");
     }
-            }
+}
